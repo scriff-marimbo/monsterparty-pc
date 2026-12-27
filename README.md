@@ -3,7 +3,8 @@
 A disassembly of the NES game Monster Party (US release) and the unreleased Japanese prototype
 (*Parody World - Monster Party*), plus a native desktop port: the game's 6502 code translated to
 C++ and run on a small NES layer behind SDL3, with a settings window, Remix Mode, difficulty
-levels, trainers, leaderboards, MIDI music, shaders, a 3D mode and more.
+levels, trainers, (local-only) leaderboards, widescreen, MIDI music, shaders, a 3D mode and more.
+Playable from start to finish.
 
 ![game screen](https://i.imgur.com/bxIdC6d.png)
 

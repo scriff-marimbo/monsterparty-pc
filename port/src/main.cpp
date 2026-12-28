@@ -1,14 +1,14 @@
 // Monster Party native port: SDL3 front end.
 //
-// The ROMs are looked for in a "roms" folder: in the current folder, next to the executable, then
-// the repository's roms/ (MP_ROM_DIR). "Monster Party (USA).nes" is required; with
-// "Parody World - Monster Party (Japan) (Proto).nes" there too, the Japanese prototype can be played.
+// The ROMs are recognised by content, under any name (romfile.h): in a "roms" folder (in the current
+// folder or next to the executable), next to the executable, in the data folder, then in the
+// repository's roms/ (MP_ROM_DIR). Monster Party (USA) is required: without it a file picker asks for
+// it. With Parody World - Monster Party (Japan) (Proto) too, the Japanese prototype can be played.
 //
-//   monsterparty                             play (window, keyboard / gamepad); a settings
-//                                            window comes first unless it was switched off
+//   monsterparty                             play (fullscreen, keyboard / gamepad); the menu comes first
 //   monsterparty ROM.nes                     the same, with the US ROM at this path instead
 //   monsterparty --prototype                 play the Japanese prototype (needs its ROM in roms/)
-//   monsterparty --no-launcher               start straight away with the saved settings
+//   monsterparty --no-launcher               start straight away with the saved settings, and end with the game
 //   monsterparty --headless N [--press FRAME:BUTTONS ...] [--dump]
 //       run N frames without a window (for testing); BUTTONS = letters from "ABsSudlr"
 //       (A, B, select, Start, up, down, left, right) held for 8 frames from FRAME;
@@ -53,11 +53,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 #include "launcher.h"
 #include "render3d.h"
+#include "romfile.h"
 #include "remix.h"
 #include "nes.h"
 #include "settings.h"
@@ -76,7 +78,7 @@ static bool mode3d;
 static Scene3D* scene3d;
 static Renderer3D r3d;
 static Camera3D cam3d;
-static bool mouse_captured;   // 3D mode: the mouse is turning the camera (Esc lets it go, a click takes it back)
+static bool mouse_captured;   // 3D mode: the mouse is turning the camera (not while the quit prompt is up)
 static void capture_mouse(bool on) {
     mouse_captured = on;
     SDL_SetWindowRelativeMouseMode(window, on);
@@ -111,6 +113,10 @@ static constexpr uint64_t FRAME_NS = 16639267;   // NTSC: 60.0988 frames per sec
 // one ends (measured headless: 34 swings in 10 s, the same as the fastest possible tapping).
 static constexpr int TURBO_HALF = 3;
 static int turbo_phase = -1;
+
+// The game gets no buttons until they've all been let go: the key or button that answered the quit
+// prompt (or the Enter of Alt+Enter) isn't meant for it.
+static bool wait_release;
 
 // The first connected gamepad (any time one is plugged in or out, this picks again).
 static void open_first_gamepad() {
@@ -195,13 +201,19 @@ static uint8_t read_input() {
 
 static bool is_fullscreen() { return SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN; }
 
+// Alt+Enter: a window (1) or fullscreen (0) until the program ends or Display is changed in the menu,
+// whatever the setting is; -1 = as the setting says
+static int windowed_now = -1;
+
 static void set_fullscreen(bool on) {
     SDL_SetWindowFullscreen(window, on);
     if (on) SDL_HideCursor(); else SDL_ShowCursor();
+    windowed_now = !on;
 }
 
 // Draw the NES picture at a whole-number scale, centred, with black borders.
-static void present(const uint32_t* pixels, int src_w) {
+// overlay (the quit prompt) is drawn on top before it's shown.
+static void present(const uint32_t* pixels, int src_w, const std::function<void()>& overlay = nullptr) {
     int ow = 0, oh = 0;   // in pixels, so HiDPI screens stay sharp
     if (shader.loaded()) SDL_GetWindowSizeInPixels(window, &ow, &oh);
     else SDL_GetCurrentRenderOutputSize(renderer, &ow, &oh);
@@ -221,6 +233,7 @@ static void present(const uint32_t* pixels, int src_w) {
     }
     if (shader.loaded()) {
         shader.render(pixels, src_w, 240, (ow - w) / 2, (oh - h) / 2, w, h, ow, oh);
+        if (overlay) overlay();
         SDL_GL_SwapWindow(window);
         return;
     }
@@ -248,6 +261,7 @@ static void present(const uint32_t* pixels, int src_w) {
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     SDL_RenderTexture(renderer, src, nullptr, &dst);
+    if (overlay) overlay();
     SDL_RenderPresent(renderer);
 }
 
@@ -287,39 +301,68 @@ static bool start_3d(std::string& err) {
     return false;
 }
 
-static void present_3d(const Nes& nes) {
+static void present_3d(const Nes& nes, const std::function<void()>& overlay = nullptr) {
     int ow = 0, oh = 0;
     SDL_GetWindowSizeInPixels(window, &ow, &oh);
     r3d.draw(*scene3d, nes.frame, ow, oh, settings.aspect_8_7 ? 8.0f / 7.0f : 1.0f, cam3d);
+    if (overlay) overlay();
     SDL_GL_SwapWindow(window);
 }
 
-// Open the game window as the settings say.
-static bool open_game_window() {
-    SDL_DisplayID disp = find_display(settings.display);
+// The one window, for the menu and the game. The menu draws with SDL's renderer; a game with a shader
+// or in 3D draws with OpenGL instead (then there's no renderer until the menu comes back).
+static void gl_attributes() {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);   // the shaders use GLSL 1.10/1.30
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+}
+
+static void drop_renderer() {
+    if (sharp_texture) { SDL_DestroyTexture(sharp_texture); sharp_texture = nullptr; }
+    if (texture) { SDL_DestroyTexture(texture); texture = nullptr; }
+    if (renderer) { SDL_DestroyRenderer(renderer); renderer = nullptr; }
+}
+
+static void drop_gl() {
+    shader.destroy();   // needs the GL context, so before it goes
+    if (gl_context) { SDL_GL_DestroyContext(gl_context); gl_context = nullptr; }
+}
+
+// Makes the window if there isn't one (with OpenGL if it's needed), and gives it the size, monitor and
+// display mode in the settings. For the menu, a window is at least big enough to read it in.
+static bool set_up_window(const std::string& title, bool menu, bool opengl) {
     const bool wide = settings.widescreen;
+    if (window && opengl && !(SDL_GetWindowFlags(window) & SDL_WINDOW_OPENGL)) {
+        drop_renderer();
+        SDL_DestroyWindow(window);
+        window = nullptr;
+    }
+    const SDL_DisplayID disp = find_display(settings.display);
     int w = picture_w(settings.window_scale, settings.aspect_8_7, wide), h = picture_h(settings.window_scale);
-    const std::string preset = mode3d ? std::string() : resolve_shader_path(settings.shader);   // no shaders in 3D
-    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
-    if (mode3d) {
-        flags |= SDL_WINDOW_OPENGL;
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    if (menu) {
+        const float cs = std::max(1.0f, SDL_GetDisplayContentScale(disp));
+        w = std::max(w, int(MENU_W * cs)); h = std::max(h, int(MENU_H * cs));
+        SDL_Rect area;
+        if (SDL_GetDisplayUsableBounds(disp, &area)) { w = std::min(w, area.w); h = std::min(h, area.h - 40); }   // (a title bar)
     }
-    if (!preset.empty()) {
-        flags |= SDL_WINDOW_OPENGL;
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);   // the shaders use GLSL 1.10/1.30
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    if (!window) {
+        SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+        if (opengl) { flags |= SDL_WINDOW_OPENGL; gl_attributes(); }
+        window = SDL_CreateWindow(title.c_str(), w, h, flags);
+        if (!window) return false;
     }
-    std::string title = rom_info(game_nes->game).title;
-    if (!remix_text.empty()) title += " - Remix " + remix_text;
-    window_title = title;
-    fast_forward = false;
-    window = SDL_CreateWindow(title.c_str(), w, h, flags);
-    if (!window) return false;
+    SDL_SetWindowTitle(window, title.c_str());
     SDL_SetWindowMinimumSize(window, picture_w(1, settings.aspect_8_7, wide), picture_h(1));
-    SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(disp), SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
+    const bool windowed = windowed_now >= 0 ? windowed_now == 1 : settings.mode == DisplayMode::Windowed;
+    const bool moving = SDL_GetDisplayForWindow(window) != disp;
+    if (is_fullscreen() && (windowed || moving)) { SDL_SetWindowFullscreen(window, false); SDL_SyncWindow(window); }
+    if (!is_fullscreen()) {
+        SDL_SetWindowSize(window, w, h);
+        SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(disp), SDL_WINDOWPOS_CENTERED_DISPLAY(disp));
+    }
+    // Shown as a window first, then fullscreen: on Wayland a window that starts out fullscreen has no
+    // title bar when it leaves fullscreen
+    if (SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) { SDL_ShowWindow(window); SDL_SyncWindow(window); }
     if (settings.mode == DisplayMode::FullscreenExclusive) {
         SDL_DisplayMode mode;
         const SDL_DisplayMode* desk = SDL_GetDesktopDisplayMode(disp);
@@ -331,18 +374,43 @@ static bool open_game_window() {
     } else {
         SDL_SetWindowFullscreenMode(window, nullptr);   // borderless at the desktop resolution
     }
-    if (settings.mode != DisplayMode::Windowed) set_fullscreen(true);
-    SDL_ShowWindow(window);
+    if (!windowed && !is_fullscreen()) { SDL_SetWindowFullscreen(window, true); SDL_SyncWindow(window); }
+    return true;
+}
+
+static bool ensure_renderer() {
+    if (!renderer) renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) std::fprintf(stderr, "renderer: %s\n", SDL_GetError());
+    return renderer != nullptr;
+}
+
+static const char* const MENU_TITLE = "Monster Party: Let's Go Again";
+static bool open_menu_window() { return set_up_window(MENU_TITLE, true, false) && ensure_renderer(); }
+
+// Something the player should know, on the game's own window (any gamepad button A or B closes it)
+static void notice(const std::string& title, const std::string& msg) {
+    std::fprintf(stderr, "%s: %s\n", title.c_str(), msg.c_str());
+    if ((window || open_menu_window()) && ensure_renderer()) run_message_screen(window, renderer, title, msg);
+}
+
+// Get the window ready for the game, as the settings say.
+static bool open_game_window() {
+    const std::string preset = mode3d ? std::string() : resolve_shader_path(settings.shader);   // no shaders in 3D
+    const bool opengl = mode3d || !preset.empty();
+    std::string title = rom_info(game_nes->game).title;
+    if (!remix_text.empty()) title += " - Remix " + remix_text;
+    window_title = title;
+    fast_forward = false;
+    if (!set_up_window(title, false, opengl)) return false;
+    if (opengl) { drop_renderer(); gl_attributes(); }
     if (mode3d) {
         std::string err;
         if (start_3d(err)) {
+            SDL_HideCursor();
             capture_mouse(true);   // the mouse turns the camera
             return true;
         }
-        std::fprintf(stderr, "3D mode: %s\n", err.c_str());
-        std::string msg = "3D mode couldn't start (it needs OpenGL 3.0), so the game runs in 2D.\n\n" + err.substr(0, 1500);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Monster Party: 3D mode", msg.c_str(), window);
-        SDL_DestroyWindow(window);
+        notice("3D mode", "3D mode couldn't start (it needs OpenGL 3.0), so the game runs in 2D.\n\n" + err.substr(0, 1500));
         mode3d = false;
         game_nes->scene3d = nullptr;
         game_nes->wide_margin = settings.widescreen ? wide_margin(settings.aspect_8_7) : 0;
@@ -350,42 +418,61 @@ static bool open_game_window() {
     }
     if (!preset.empty()) {
         std::string err;
-        if (start_shader(preset, err)) return true;
-        std::fprintf(stderr, "shader %s: %s\n", preset.c_str(), err.c_str());
-        std::string msg = "The shader couldn't be used, so the game runs without it.\n\n" + preset + "\n\n" + err.substr(0, 1500);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Monster Party: shader", msg.c_str(), window);
+        if (start_shader(preset, err)) { if (is_fullscreen()) SDL_HideCursor(); return true; }
+        notice("Shader", "The shader couldn't be used, so the game runs without it.\n\n" + preset + "\n\n" + err.substr(0, 1500));
     }
-    renderer = SDL_CreateRenderer(window, nullptr);
-    if (!renderer) return false;
+    if (!ensure_renderer()) return false;
     texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                 frame_width(settings.aspect_8_7, settings.widescreen), 240);
     SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+    if (is_fullscreen()) SDL_HideCursor();
     return texture != nullptr;
+}
+
+// Esc: the game stops (it only runs between calls of on_frame_window) and the player is asked. true = quit.
+static bool ask_to_quit(Nes& nes) {
+    const bool captured = mouse_captured;
+    if (captured) capture_mouse(false);
+    if (audio_stream) SDL_PauseAudioStreamDevice(audio_stream);
+    const bool quit = run_quit_prompt(window, renderer, [&](const std::function<void()>& overlay) {
+        if (mode3d) present_3d(nes, overlay);
+        else present(nes.frame, nes.frame_w, overlay);
+    });
+    windowed_now = is_fullscreen() ? 0 : 1;   // (Alt+Enter works there too)
+    if (quit) return true;
+    if (captured) capture_mouse(true);
+    if (captured || is_fullscreen()) SDL_HideCursor();
+    if (audio_stream) SDL_ResumeAudioStreamDevice(audio_stream);
+    // a gamepad may have come or gone meanwhile
+    if (gamepad && !SDL_GamepadConnected(gamepad)) { SDL_CloseGamepad(gamepad); gamepad = nullptr; }
+    open_first_gamepad();
+    wait_release = true;
+    next_frame_ns = SDL_GetTicksNS();
+    return false;
 }
 
 static bool on_frame_window(Nes& nes) {
     SDL_Event e;
+    bool esc = false;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT) return false;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             if (e.key.scancode == SDL_SCANCODE_F12) return false;
-            if (e.key.scancode == SDL_SCANCODE_ESCAPE && mode3d && mouse_captured) capture_mouse(false);   // (3D) first lets the mouse go
-            else if (e.key.scancode == SDL_SCANCODE_ESCAPE && is_fullscreen()) set_fullscreen(false);
-            else if (e.key.scancode == SDL_SCANCODE_ESCAPE) return false;
+            if (e.key.scancode == SDL_SCANCODE_ESCAPE) esc = true;
             if (e.key.scancode == SDL_SCANCODE_F10) nes.reset_requested = true;
             if (e.key.scancode == SDL_SCANCODE_TAB) {
                 fast_forward = !fast_forward;
                 SDL_SetWindowTitle(window, (window_title + (fast_forward ? " - Fast forward (4x)" : "")).c_str());
             }
-            if (e.key.scancode == SDL_SCANCODE_F11 ||
-                (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) set_fullscreen(!is_fullscreen());
+            if (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT)) {
+                set_fullscreen(!is_fullscreen());
+                wait_release = true;   // (Enter is also the NES's Start)
+            }
         }
         if (mode3d) {
-            // 3D mode: the mouse turns the camera, the wheel zooms, a right click straightens it. Esc
-            // lets the mouse go (in a window you need it back); a click in the window takes it again.
-            if (!mouse_captured) {
-                if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) capture_mouse(true);
-            } else {
+            // 3D mode: the mouse turns the camera, the wheel zooms, a right click straightens it. The
+            // quit prompt (Esc) lets the mouse go.
+            if (mouse_captured) {
                 if (e.type == SDL_EVENT_MOUSE_MOTION) {
                     cam3d.yaw = std::clamp(cam3d.yaw + e.motion.xrel * 0.2f, -75.0f, 75.0f);
                     cam3d.pitch = std::clamp(cam3d.pitch - e.motion.yrel * 0.2f, -60.0f, 60.0f);
@@ -404,7 +491,12 @@ static bool on_frame_window(Nes& nes) {
             open_first_gamepad();
         }
     }
+    if (esc && ask_to_quit(nes)) return false;
     nes.buttons = read_input();
+    if (wait_release) {
+        if (nes.buttons || turbo_phase >= 0) nes.buttons = 0;
+        else wait_release = false;
+    }
     if (mode3d) gamepad_camera();
     // fast forward: only every 4th frame is shown and heard (its sound at the normal pitch), the rest just run
     const bool shown = !fast_forward || nes.frame_count % FAST_FORWARD == 0;
@@ -554,26 +646,6 @@ static void dump(Nes& nes) {
     }
 }
 
-// roms/<file>: in the current folder, next to the executable, then the repository's roms/
-static std::string find_rom(const char* file, std::vector<std::string>* looked = nullptr) {
-    std::vector<std::string> dirs = {"roms/"};
-    if (const char* base = SDL_GetBasePath()) dirs.push_back(std::string(base) + "roms/");
-#ifdef MP_ROM_DIR
-    dirs.push_back(std::string(MP_ROM_DIR) + "/");
-#endif
-    for (auto& d : dirs) {
-        std::string p = d + file;
-        if (FILE* f = mp_fopen(p, "rb")) { std::fclose(f); return p; }
-        if (looked) looked->push_back(d);
-    }
-    return "";
-}
-
-static void rom_error(bool headless, const std::string& msg) {
-    std::fprintf(stderr, "%s\n", msg.c_str());
-    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Monster Party: ROM needed", msg.c_str(), nullptr);
-}
-
 // The Totem Pole's bubble attack (prototype only; Cpu::totem_fire in remix.cpp): after the remix
 // (which starts the run-time part afresh), since the bubbles need that run-time part.
 static void setup_totem_attack(Nes& nes, bool on) {
@@ -583,7 +655,12 @@ static void setup_totem_attack(Nes& nes, bool on) {
 }
 
 int main(int argc, char** argv) {
+    // version 1.0.0's folder moves to where it is now, before anything makes the new one (not in tests)
+    bool testing = false;
+    for (int i = 1; i < argc; i++) testing |= !std::strcmp(argv[i], "--headless") || !std::strcmp(argv[i], "--lang-report");
+    const bool migrated = !testing && mp_migrate_config(mp_old_config_dir(), mp_config_dir());
     mp_setup_console();   // Windows: the console it was started from, or monsterparty.log
+    if (migrated) std::fprintf(stderr, "settings moved to %s\n", mp_config_dir().c_str());
     static Nes nes;
     game_nes = &nes;
     std::string err;
@@ -598,7 +675,7 @@ int main(int argc, char** argv) {
     bool no_lb_arg = false;              // --no-leaderboards
     const char* soundfont_arg = nullptr;
     const char* midi_out = nullptr;
-    bool headless = false, want_dump = false, force_launcher = false, no_launcher = false, force_wide = false; const char* wav_path = nullptr;
+    bool headless = false, want_dump = false, no_launcher = false, force_wide = false; const char* wav_path = nullptr;
     const char* shot_path = nullptr;
     bool want_3d = false;
     const char* palette_path = nullptr;
@@ -676,29 +753,41 @@ int main(int argc, char** argv) {
     }
     // ---- the ROMs: the US one is required; the Japanese prototype is optional
     const RomInfo& us = rom_info(Game::US);
-    const RomInfo& jp = rom_info(Game::Proto);
-    std::vector<std::string> looked;
-    std::string us_path = us_arg ? us_arg : find_rom(us.file, &looked);
-    std::string us_err;
-    if (us_path.empty()) {
-        std::string where;
-        for (auto& d : looked) where += "\n  " + d;
-        us_err = std::string("\"") + us.file + "\" wasn't found. Looked in:" + where;
-    }
-    if (!us_path.empty() && check_rom(us_path, Game::US, us_err)) us_err.clear();
-    else if (us_err.empty()) us_err = "unknown error";
-    if (!us_err.empty()) {
-        rom_error(headless, std::string("This game needs the Monster Party (USA) ROM, named \"") + us.file +
-                            "\", in a folder called roms next to the game.\n\n" + us_err);
+#ifdef MP_ROM_DIR
+    const std::vector<std::string> dirs = rom_dirs(std::string(MP_ROM_DIR) + "/");   // + the repository's roms/
+#else
+    const std::vector<std::string> dirs = rom_dirs();
+#endif
+    std::string us_err, us_path = us_arg ? us_arg : find_rom(dirs, Game::US, us_err);
+    if (us_arg && !check_rom(us_path, Game::US, us_err)) us_path.clear();
+    if (us_path.empty() && (headless || lang_report)) {
+        std::fprintf(stderr, "This game needs the Monster Party (USA) ROM (\"%s\"), next to the game or in a folder called roms there.\n%s\n",
+                     us.file, us_err.c_str());
         return 1;
     }
-    std::string jp_path = find_rom(jp.file), jp_err;
-    bool jp_ok = !jp_path.empty() && check_rom(jp_path, Game::Proto, jp_err);
-    if (jp_path.empty()) jp_err = std::string("\"") + jp.file + "\" wasn't found in the roms folder.";
+    if (!headless && !lang_report) {
+        SDL_SetAppMetadata("Monster Party", nullptr, "monsterparty");
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+        // no sound device (or no sound system SDL knows): play silently rather than not at all
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) std::fprintf(stderr, "no sound: %s\n", SDL_GetError());
+        gl_attributes();
+        if (us_path.empty()) {
+            std::fprintf(stderr, "ROM needed: %s\n", us_err.c_str());
+            load_settings(settings);
+            if (!open_menu_window()) {
+                std::fprintf(stderr, "window: %s\nPut the ROM next to the game.\n", SDL_GetError());
+                return 1;
+            }
+            us_path = run_rom_screen(window, renderer, Game::US, us_err);
+            if (us_path.empty()) { SDL_Quit(); return 1; }
+        }
+    }
+    std::string jp_err, jp_path = find_rom(dirs, Game::Proto, jp_err);
+    bool jp_ok = !jp_path.empty();
 
     auto load_game = [&](Nes& n, bool proto) {
         Game g = proto && jp_ok ? Game::Proto : Game::US;
-        if (!n.load(g == Game::Proto ? jp_path : us_path, g, err)) { rom_error(headless, err); return false; }
+        if (!n.load(g == Game::Proto ? jp_path : us_path, g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return false; }
         return true;
     };
     Language language_cli = Language::Default;
@@ -790,26 +879,28 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
-    // no sound device (or no sound system SDL knows): play silently rather than not at all
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) std::fprintf(stderr, "no sound: %s\n", SDL_GetError());
-    // A game session: the settings window, then the game until it's left (Esc, F12, closing the
-    // window), then back to the settings window. Quit there ends the program. Command-line options
-    // apply to the first session only. (--no-launcher: just one session.)
+    // A game session: the menu, then the game until it's left (Esc and OK, F12, closing the window), then back
+    // to the menu, all in one window. Quit there ends the program. Command-line options apply to the
+    // first session only. (--no-launcher: just one session, without the menu.)
     bool first = true;
     auto session = [&](Nes& nes) -> bool {
         load_settings(settings);
         settings.palette = upgrade_palette_setting(settings.palette);   // bundled palettes were .txt files before
         if (want_proto) settings.prototype = true;
-        // the settings window: at start (unless skipped), and again each time the game is left
-        if (((settings.show_launcher || force_launcher) && !no_launcher) || !first) {
-            if (!run_launcher(settings, jp_ok, jp_err)) return false;
+        // the menu: at start (unless skipped), and again each time the game is left
+        if (!no_launcher || !first) {
+            if (!open_menu_window()) { std::fprintf(stderr, "window: %s\n", SDL_GetError()); return false; }
+            const DisplayMode mode_before = settings.mode;
+            const bool start = run_launcher(window, renderer, settings, jp_ok, jp_err);
+            if (!jp_ok) { jp_path = find_rom(dirs, Game::Proto, jp_err); jp_ok = !jp_path.empty(); }   // it may have been added there
+            if (!start) return false;
+            // Alt+Enter in the menu holds for the game, unless another Display was chosen there
+            windowed_now = settings.mode != mode_before ? -1 : is_fullscreen() ? 0 : 1;
             if (!save_settings(settings)) std::fprintf(stderr, "cannot save settings to %s\n", settings_path().c_str());
         }
         if (settings.prototype && !jp_ok) {
             std::string msg = "The Japanese prototype can't be played, so the US version starts instead.\n\n" + jp_err;
-            std::fprintf(stderr, "%s\n", msg.c_str());
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Monster Party: prototype", msg.c_str(), nullptr);
+            notice("Japanese prototype", msg);
         }
         if (!load_game(nes, settings.prototype)) return false;
         // debug options that change the game (is_cheating); this is a fresh Nes, so they're set here too
@@ -846,8 +937,7 @@ int main(int argc, char** argv) {
             std::string lerr;
             if (!apply_language(nes, lang, other_rom(nes), lerr)) {
                 std::string msg = "The game starts in its own language.\n\n" + lerr;
-                std::fprintf(stderr, "%s\n", msg.c_str());
-                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Monster Party: language", msg.c_str(), nullptr);
+                notice("Language", msg);
             }
         }
         // Trainers (cheats), from the launcher or --trainers
@@ -890,8 +980,7 @@ int main(int argc, char** argv) {
             nes.music.programs = {settings.midi_program[0], settings.midi_program[1], settings.midi_program[2]};
             if (sf.empty() || !nes.music.load_soundfont(resolve_soundfont_path(sf), serr)) {
                 std::string msg = "The MIDI music couldn't start, so the music plays on the NES sound chip.\n\n" + serr;
-                std::fprintf(stderr, "%s\n", msg.c_str());
-                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Monster Party: music", msg.c_str(), nullptr);
+                notice("Music", msg);
             }
         }
         if (force_wide) settings.widescreen = true;
@@ -899,9 +988,8 @@ int main(int argc, char** argv) {
         if (!settings.palette.empty()) {
             std::string perr, path = resolve_palette_path(settings.palette);
             if (!load_palette(path, nes.rgb, nullptr, perr)) {
-                std::fprintf(stderr, "palette: %s\n", perr.c_str());
                 std::string msg = "The palette couldn't be loaded, so the game uses the default colours.\n\n" + perr;
-                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Monster Party: palette", msg.c_str(), nullptr);
+                notice("Palette", msg);
             }
         }
         if (settings.widescreen) nes.wide_margin = wide_margin(settings.aspect_8_7);
@@ -921,20 +1009,18 @@ int main(int argc, char** argv) {
         if (audio_stream) SDL_ResumeAudioStreamDevice(audio_stream);
         else if (settings.sound) std::fprintf(stderr, "no sound: %s\n", SDL_GetError());
         else std::fprintf(stderr, "sound: off (no audio output)\n");
-        // The settings window has already taken the "gamepad added" events for pads that were
+        // The menu has already taken the "gamepad added" events for pads that were
         // connected at startup, so look for one now rather than waiting for an event.
         open_first_gamepad();
         nes.on_frame = on_frame_window;
         next_frame_ns = SDL_GetTicksNS();
         nes.run();
-        // close the game window and everything that goes with it
+        // the window stays for the menu; what was only for this game goes
         if (audio_stream) { SDL_DestroyAudioStream(audio_stream); audio_stream = nullptr; }
-        shader.destroy();   // needs the GL context, so before it goes
-        if (gl_context) { SDL_GL_DestroyContext(gl_context); gl_context = nullptr; }
+        if (mouse_captured) capture_mouse(false);
+        drop_gl();
         if (sharp_texture) { SDL_DestroyTexture(sharp_texture); sharp_texture = nullptr; }
         if (texture) { SDL_DestroyTexture(texture); texture = nullptr; }
-        if (renderer) { SDL_DestroyRenderer(renderer); renderer = nullptr; }
-        if (window) { SDL_DestroyWindow(window); window = nullptr; }
         if (gamepad) { SDL_CloseGamepad(gamepad); gamepad = nullptr; }
         delete scene3d; scene3d = nullptr;
         mode3d = false; mouse_captured = false; cam3d.reset();
@@ -953,6 +1039,9 @@ int main(int argc, char** argv) {
         force_wide = want_3d = want_proto = false;
     }
     game_nes = nullptr;
+    drop_gl();
+    drop_renderer();
+    if (window) SDL_DestroyWindow(window);
     SDL_Quit();
     return 0;
 }

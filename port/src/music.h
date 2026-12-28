@@ -61,7 +61,7 @@ private:
     void setup_channels();
 };
 
-// SoundFont files: the bundled one(s) and the player's own (soundfonts/ in mp_config_dir(), e.g. ~/.config/monsterparty/soundfonts/)
+// SoundFont files: the bundled one(s) and the player's own (soundfonts/ in mp_config_dir(), e.g. ~/.local/share/monsterparty/soundfonts/)
 struct SoundFontFile { std::string name, setting; bool user; };
 std::string user_soundfont_dir();
 std::string bundled_soundfont_dir();     // "soundfonts/" next to the executable, else the downloaded GeneralUser GS

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(monsterparty_port CXX)
+project(monsterparty_port VERSION 1.1.0 LANGUAGES CXX)   # the version shown in the settings window and in the release file names
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,11 +9,12 @@ endif()
 
 # Portable build (-DMP_PORTABLE=ON), to give to other people: SDL3 is built in (static) and so is the
 # C++ runtime, and the data is looked for only next to the executable. The build makes a folder,
-# build/monsterparty-portable/, holding the executable with palettes/, soundfonts/, shaders/ and an
-# empty roms/; `cmake --build build --target portable_tar` packs it as a .tar.gz.
+# build/monsterparty-VERSION-linux-x86_64/, holding the executable with palettes/, soundfonts/,
+# shaders/ and the licences; `cmake --build build --target portable_tar` packs it as a .tar.gz.
+# release.sh makes both release files (Linux and Windows) this way, in a container.
 #
 # Windows: the same, cross-compiled on Linux with MinGW-w64 (cmake/mingw-w64-x86_64.cmake has the
-# packages to install). The folder is build-windows/monsterparty-windows/ and the target that packs
+# packages to install). The folder is build-windows/monsterparty-VERSION-windows-x64/ and the target that packs
 # it is portable_zip:
 #   cmake -B build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DMP_PORTABLE=ON
 #   cmake --build build-windows -j --target portable_zip
@@ -56,6 +57,15 @@ if(MP_PORTABLE)
   else()
     set(_drivers VIDEO_DRIVER_X11 VIDEO_DRIVER_WAYLAND AUDIO_DRIVER_PIPEWIRE AUDIO_DRIVER_PULSEAUDIO AUDIO_DRIVER_ALSA)
   endif()
+  if(NOT WIN32)
+    # D-Bus: the desktop's file picker (choosing the ROM on the first start); udev: finding gamepads
+    foreach(_h HAVE_DBUS_DBUS_H HAVE_LIBUDEV_H)
+      get_directory_property(_on DIRECTORY ${sdl3_SOURCE_DIR} DEFINITION ${_h})
+      if(NOT _on)
+        string(APPEND _missing " ${_h}")
+      endif()
+    endforeach()
+  endif()
   foreach(_drv ${_drivers})
     get_directory_property(_on DIRECTORY ${sdl3_SOURCE_DIR} DEFINITION SDL_${_drv})
     if(NOT _on)
@@ -66,9 +76,9 @@ if(MP_PORTABLE)
     option(MP_PORTABLE_ALLOW_MISSING "Make a portable build even without some of SDL's drivers" OFF)
     set(_msg "The bundled SDL3 was configured without: ${_missing}.\n"
       "Install the development packages, delete this build folder and configure again:\n"
-      "  Arch:   sudo pacman -S --needed base-devel cmake libx11 libxext libxcursor libxi libxrandr libxss libxkbcommon wayland wayland-protocols libdecor pipewire libpulse alsa-lib mesa\n"
-      "  Fedora (on Bazzite: in a Fedora distrobox): sudo dnf install gcc-c++ cmake libX11-devel libXext-devel libXcursor-devel libXi-devel libXrandr-devel libXScrnSaver-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel mesa-libGL-devel mesa-libEGL-devel\n"
-      "  Debian/Ubuntu: sudo apt install build-essential cmake libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libgl-dev libegl-dev\n"
+      "  Arch:   sudo pacman -S --needed base-devel cmake libx11 libxext libxcursor libxi libxrandr libxss libxkbcommon wayland wayland-protocols libdecor pipewire libpulse alsa-lib mesa dbus systemd-libs\n"
+      "  Fedora (on Bazzite: in a Fedora distrobox): sudo dnf install gcc-c++ cmake libX11-devel libXext-devel libXcursor-devel libXi-devel libXrandr-devel libXScrnSaver-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel mesa-libGL-devel mesa-libEGL-devel dbus-devel systemd-devel\n"
+      "  Debian/Ubuntu: sudo apt install build-essential cmake libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libgl-dev libegl-dev libdbus-1-dev libudev-dev\n"
       "(-DMP_PORTABLE_ALLOW_MISSING=ON builds anyway.)")
     if(MP_PORTABLE_ALLOW_MISSING)
       message(WARNING ${_msg})
@@ -84,7 +94,7 @@ include(FetchContent)
 # music through a SoundFont. GeneralUser GS v2.0.3 by S. Christian Collins (free to use and
 # redistribute, see its documentation/LICENSE.txt) is downloaded as the bundled SoundFont; it's
 # read at run time only. Turn the download off with -DMP_FETCH_SOUNDFONT=OFF and put your own .sf2
-# files in ~/.config/monsterparty/soundfonts/ instead.
+# files in ~/.local/share/monsterparty/soundfonts/ instead.
 FetchContent_Declare(tsf
   GIT_REPOSITORY https://github.com/schellingb/TinySoundFont.git
   GIT_TAG 853a0a171759f1ddba0de1442133a75912bbeffa
@@ -107,7 +117,8 @@ FetchContent_MakeAvailable(imgui)
 add_library(imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)   # (the quit prompt over a game drawn with OpenGL)
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC SDL3::SDL3)
 
@@ -128,8 +139,9 @@ FetchContent_MakeAvailable(stb)
 
 # The game itself (the translated code and the runtime it needs) is a library, shared by the game
 # and the unit tests. gen/ (US release) and gen_jp/ (Japanese prototype, namespace jp) are produced
-# by tools/translate.py from monsterparty/ and monsterparty_jp/. They are not kept in git: the
-# translation is made here, whenever the disassembly or translate.py is newer than the output.
+# by tools/translate.py from monsterparty/ and monsterparty_jp/. The
+# translation is made here, whenever the disassembly or translate.py is newer than the output. A
+# checkout without the disassembly's .asm files (they aren't in git) uses gen/ and gen_jp/ as they are.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(MP_GEN_FILES_US)
 set(MP_GEN_FILES_JP)
@@ -139,19 +151,23 @@ foreach(_f bank4.cpp bank5.cpp bank7.cpp ram_symbols.h rom_symbols.h)
 endforeach()
 set(MP_ASM_US ${CMAKE_CURRENT_SOURCE_DIR}/../monsterparty)
 set(MP_ASM_JP ${CMAKE_CURRENT_SOURCE_DIR}/../monsterparty_jp)
+if(EXISTS ${MP_ASM_US}/bank4.asm)
 add_custom_command(OUTPUT ${MP_GEN_FILES_US}
   COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/translate.py ${MP_ASM_US} ${CMAKE_CURRENT_SOURCE_DIR}/gen
   DEPENDS ${MP_ASM_US}/monsterparty.asm ${MP_ASM_US}/bank4.asm ${MP_ASM_US}/bank5.asm ${MP_ASM_US}/bank7.asm
           ${CMAKE_CURRENT_SOURCE_DIR}/tools/translate.py
   COMMENT "Translating monsterparty/ to gen/")
+endif()
+if(EXISTS ${MP_ASM_JP}/bank4.asm)
 add_custom_command(OUTPUT ${MP_GEN_FILES_JP}
   COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/translate.py ${MP_ASM_JP} ${CMAKE_CURRENT_SOURCE_DIR}/gen_jp --variant jp
   DEPENDS ${MP_ASM_JP}/monsterparty.asm ${MP_ASM_JP}/bank4.asm ${MP_ASM_JP}/bank5.asm ${MP_ASM_JP}/bank7.asm
           ${CMAKE_CURRENT_SOURCE_DIR}/tools/translate.py
   COMMENT "Translating monsterparty_jp/ to gen_jp/")
+endif()
 add_custom_target(mp_gen DEPENDS ${MP_GEN_FILES_US} ${MP_GEN_FILES_JP})
 add_library(mpcore STATIC
-  src/platform.cpp src/nes.cpp src/audio.cpp src/settings.cpp src/palette.cpp src/music.cpp src/remix.cpp src/leaderboard.cpp src/language.cpp
+  src/platform.cpp src/nes.cpp src/audio.cpp src/settings.cpp src/romfile.cpp src/palette.cpp src/music.cpp src/remix.cpp src/leaderboard.cpp src/language.cpp
   gen/bank4.cpp gen/bank5.cpp gen/bank7.cpp
   gen_jp/bank4.cpp gen_jp/bank5.cpp gen_jp/bank7.cpp)
 add_dependencies(mpcore mp_gen)   # (the generated headers are needed by everything that uses mpcore)
@@ -194,6 +210,7 @@ if(NOT MP_PORTABLE)
   endif()
 endif()
 target_link_libraries(monsterparty PRIVATE mpcore imgui)
+target_compile_definitions(monsterparty PRIVATE MP_VERSION="${PROJECT_VERSION}")
 # the generated bank functions are large; -O1 keeps compile times reasonable while staying fast
 set_source_files_properties(gen/bank4.cpp gen/bank5.cpp gen/bank7.cpp gen_jp/bank4.cpp gen_jp/bank5.cpp gen_jp/bank7.cpp
   PROPERTIES COMPILE_OPTIONS "-O1")
@@ -226,9 +243,9 @@ if(MP_PORTABLE)
   # The folder to hand out. The executable is built straight into it. The shaders and the SoundFont
   # (pinned, and large) are copied when CMake configures; the palettes on every build.
   if(WIN32)
-    set(MP_DIST_NAME monsterparty-windows)
+    set(MP_DIST_NAME monsterparty-${PROJECT_VERSION}-windows-x64)
   else()
-    set(MP_DIST_NAME monsterparty-portable)
+    set(MP_DIST_NAME monsterparty-${PROJECT_VERSION}-linux-${CMAKE_SYSTEM_PROCESSOR})
   endif()
   set(MP_DIST ${CMAKE_BINARY_DIR}/${MP_DIST_NAME})
   set_target_properties(monsterparty PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${MP_DIST})
@@ -251,16 +268,16 @@ if(MP_PORTABLE)
     file(COPY ${generaluser_gs_SOURCE_DIR}/documentation/LICENSE.txt DESTINATION ${MP_DIST}/soundfonts)
     file(RENAME ${MP_DIST}/soundfonts/LICENSE.txt ${MP_DIST}/soundfonts/GeneralUser-GS-LICENSE.txt)
   endif()
-  file(MAKE_DIRECTORY ${MP_DIST}/roms)
-  file(WRITE ${MP_DIST}/roms/PUT-ROMS-HERE.txt
-    "Put your own copy of the game here, named exactly:\n"
-    "     Monster Party (USA).nes                              (required) (No-Intro, CRC32 Headered:fe202c44 Headerless:02b9e7c2)\n"
-    "     Parody World - Monster Party (Japan) (Proto).nes     (optional) (No-Intro, CRC32 Headered:dd7b44d6 Headerless:21e28f50)\n")
-  if(WIN32)
-    configure_file(dist/README-windows.txt ${MP_DIST}/README.txt COPYONLY)
-  else()
-    configure_file(dist/README.txt ${MP_DIST}/README.txt COPYONLY)
+  # licences: the port's own, and those of the libraries compiled in
+  configure_file(../LICENSE ${MP_DIST}/LICENSE.txt COPYONLY)
+  configure_file(${sdl3_SOURCE_DIR}/LICENSE.txt ${MP_DIST}/licenses/SDL3.txt COPYONLY)
+  configure_file(${imgui_SOURCE_DIR}/LICENSE.txt ${MP_DIST}/licenses/DearImGui.txt COPYONLY)
+  configure_file(${tsf_SOURCE_DIR}/LICENSE ${MP_DIST}/licenses/TinySoundFont.txt COPYONLY)
+  configure_file(${stb_SOURCE_DIR}/LICENSE ${MP_DIST}/licenses/stb.txt COPYONLY)
+  if(MINGW AND EXISTS /usr/share/doc/mingw-w64-common/copyright)   # (Debian/Ubuntu) the MinGW-w64 runtime, linked in
+    configure_file(/usr/share/doc/mingw-w64-common/copyright ${MP_DIST}/licenses/MinGW-w64.txt COPYONLY)
   endif()
+  configure_file(README.md ${MP_DIST}/README.txt COPYONLY)   # the players' README (.txt: Windows opens it)
   add_custom_command(TARGET monsterparty POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${MP_DIST}/palettes
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/palettes ${MP_DIST}/palettes)
@@ -272,8 +289,8 @@ if(MP_PORTABLE)
       COMMENT "Packing ${MP_DIST_NAME}.zip")
   else()
     add_custom_target(portable_tar
-      COMMAND ${CMAKE_COMMAND} -E tar czf ${CMAKE_BINARY_DIR}/monsterparty-portable.tar.gz monsterparty-portable
+      COMMAND ${CMAKE_COMMAND} -E tar czf ${CMAKE_BINARY_DIR}/${MP_DIST_NAME}.tar.gz ${MP_DIST_NAME}
       WORKING_DIRECTORY ${CMAKE_BINARY_DIR} DEPENDS monsterparty
-      COMMENT "Packing build/monsterparty-portable.tar.gz")
+      COMMENT "Packing ${MP_DIST_NAME}.tar.gz")
   endif()
 endif()

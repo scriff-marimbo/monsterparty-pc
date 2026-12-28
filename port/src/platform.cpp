@@ -103,18 +103,65 @@ bool mp_read_file(const std::string& path, std::vector<unsigned char>& out) {
     return ok;
 }
 
+#ifdef _WIN32
+static std::string appdata() {   // %APPDATA%\, without making any folder (SDL_GetPrefPath makes it)
+    const wchar_t* w = _wgetenv(L"APPDATA");
+    if (!w || !*w) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, nullptr, nullptr);
+    return s + "\\";
+}
+std::vector<std::string> mp_drives() {
+    std::vector<std::string> out;
+    const DWORD mask = GetLogicalDrives();
+    for (int i = 0; i < 26; i++) if (mask & (1u << i)) out.push_back(std::string(1, char('A' + i)) + ":\\");
+    return out;
+}
+#else
+std::vector<std::string> mp_drives() { return {"/"}; }
+#endif
+
+static std::string env_config_dir() {   // $MP_CONFIG_HOME/monsterparty/, or ""
+    const char* m = std::getenv("MP_CONFIG_HOME");
+    if (!m || !*m) return "";
+    std::string dir = m;
+    if (dir.back() != '/' && dir.back() != '\\') dir += '/';
+    return dir + "monsterparty/";
+}
+
 std::string mp_config_dir() {
-    std::string dir;
-    if (const char* m = std::getenv("MP_CONFIG_HOME"); m && *m) {
-        dir = m;
-        if (dir.back() != '/' && dir.back() != '\\') dir += '/';
-        return dir + "monsterparty/";
-    }
-#ifndef _WIN32
+    std::string dir = env_config_dir();
+    if (!dir.empty()) return dir;
+#ifdef _WIN32
+    dir = appdata();
+    if (!dir.empty()) return dir + "monsterparty\\";
+#else
+    if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x == '/') return std::string(x) + "/monsterparty/";
+    if (const char* h = std::getenv("HOME"); h && *h) return std::string(h) + "/.local/share/monsterparty/";
+#endif
+    if (char* p = SDL_GetPrefPath(nullptr, "monsterparty")) { dir = p; SDL_free(p); }   // a last resort
+    return dir;
+}
+
+std::string mp_old_config_dir() {
+    if (!env_config_dir().empty()) return "";
+#ifdef _WIN32
+    const std::string dir = appdata();
+    return dir.empty() ? "" : dir + "NESdsm\\monsterparty\\";
+#else
     if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) return std::string(x) + "/monsterparty/";
     if (const char* h = std::getenv("HOME"); h && *h) return std::string(h) + "/.config/monsterparty/";
+    return "";
 #endif
-    // Windows: %APPDATA%\NESdsm\monsterparty\ (made if it isn't there); elsewhere a last resort
-    if (char* p = SDL_GetPrefPath("NESdsm", "monsterparty")) { dir = p; SDL_free(p); }
-    return dir;
+}
+
+bool mp_migrate_config(const std::string& from, const std::string& to) {
+    if (from.empty() || to.empty() || from == to) return false;
+    const std::string src = from.substr(0, from.size() - 1), dst = to.substr(0, to.size() - 1);
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(src.c_str(), &info) || info.type != SDL_PATHTYPE_DIRECTORY) return false;
+    if (SDL_GetPathInfo(dst.c_str(), nullptr)) return false;   // already there: never touched
+    SDL_CreateDirectory(dst.substr(0, dst.find_last_of("/\\")).c_str());
+    return SDL_RenamePath(src.c_str(), dst.c_str());
 }

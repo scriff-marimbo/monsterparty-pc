@@ -41,7 +41,7 @@ cd build && ctest                                                # the same thro
 - **`[language]`** `test_language.cpp`: setting names; a language that doesn't change a game leaves its PRG alone; 日本語 without the prototype's ROM is refused; every character of both translations has a tile and fits the free tiles; the story pages ($6000 on) end and keep to 20 tiles a line; the password and game over screens' pictures read back as the CSV's text. `[game]`: the intro in English (prototype) and Japanese (US) as typed into the text box, round 1's first speech bubble in both, and Game Default leaving the game's RAM unchanged.
 - **`[widescreen]`** `test_widescreen.cpp`: the title, password and game over screens in widescreen (with their margin exceptions and dimming) against recorded frame hashes; the game over screen's right-hand skeleton once came back in the margin.
 - **`[files]`** `test_files.cpp`: settings save/load (including old names and bad lines, in a temporary
-  `$XDG_CONFIG_HOME`), palettes save/load/refuse, every bundled palette loads, the port's own sprites
+  `$XDG_DATA_HOME`), palettes save/load/refuse, every bundled palette loads, the port's own sprites
   are well formed.
 
 ## Golden values

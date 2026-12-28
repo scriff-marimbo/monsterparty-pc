@@ -19,9 +19,9 @@ def frame(src, size):
     scale = max(1, size // max(w, h))
     if max(w, h) * scale > size:          # bigger than this icon size: shrink smoothly instead
         im = src.copy()
-        im.thumbnail((size, size), Image.Resampling.LANCZOS)
+        im.thumbnail((size, size), Image.LANCZOS)
     else:
-        im = src.resize((w * scale, h * scale), Image.Resampling.NEAREST)
+        im = src.resize((w * scale, h * scale), Image.NEAREST)
     out = Image.new('RGBA', (size, size), (0, 0, 0, 0))
     out.paste(im, ((size - im.width) // 2, (size - im.height) // 2))
     return out

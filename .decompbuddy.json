@@ -1,0 +1,5 @@
+{
+  "title": "Monster Party: Let's Go Again",
+  "description": "A native Linux and Windows port of the NES game Monster Party, playable from start to finish. Adds widescreen, a randomizer (Remix Mode), difficulty levels, local leaderboards, shaders, MIDI music and an experimental 3D mode. Also plays the unreleased Japanese prototype.",
+  "install_notes": "Start the game and choose your own Monster Party (USA) .nes file when it asks. It only asks once, and any file name will do. Optional: the Japanese prototype's ROM can be added in the settings window."
+}

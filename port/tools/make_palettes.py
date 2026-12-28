@@ -9,7 +9,7 @@ format that most image and palette editors open: "JASC-PAL", "0100", the colour 
 "R G B" line per colour. The first 64 entries are the NES colours $00-$3F in order; the file name
 is the palette's name in the settings window. Edit them freely afterwards; this script is only a
 starting point. Your own palettes belong in
-~/.config/monsterparty/palettes/ (the settings window's "Open my palettes folder").
+~/.local/share/monsterparty/palettes/ (the menu's "Open my palettes folder").
 """
 import math, os, sys
 

@@ -139,7 +139,6 @@ void load_settings(Settings& s) {
         else if (key == "fill") s.fill_screen = n != 0;
         else if (key == "shader") s.shader = val;
         else if (key == "palette") s.palette = val;
-        else if (key == "show_launcher") s.show_launcher = n != 0;
         else if (key == "prototype") s.prototype = n != 0;
         else if (key == "language") s.language = val == "en" || val == "ja" ? val : "default";
         else if (key == "sound") s.sound = n != 0;
@@ -167,15 +166,20 @@ void load_settings(Settings& s) {
         else load_input_line(s.input, key, val);
     }
     std::fclose(f);
+    // the player's own files are stored by full path: follow them if the folder was moved (mp_migrate_config)
+    const std::string old = mp_old_config_dir(), now = config_dir();
+    for (std::string* p : {&s.palette, &s.shader, &s.soundfont})
+        if (!old.empty() && p->rfind(old, 0) == 0 && !SDL_GetPathInfo(p->c_str(), nullptr) &&
+            SDL_GetPathInfo((now + p->substr(old.size())).c_str(), nullptr)) *p = now + p->substr(old.size());
 }
 
 bool save_settings(const Settings& s) {
     std::string path = settings_path();
-    std::string dir = path.substr(0, path.find_last_of('/'));
+    std::string dir = path.substr(0, path.find_last_of("/\\"));
     SDL_CreateDirectory(dir.c_str());   // makes parent folders too; fine if it already exists
     FILE* f = mp_fopen(path, "w");
     if (!f) return false;
-    std::fprintf(f, "# Monster Party port settings (written by the launcher)\n");
+    std::fprintf(f, "# Monster Party settings (written by the menu)\n");
     std::fprintf(f, "mode=%s\n", mode_name(s.mode));
     std::fprintf(f, "display=%s\n", s.display.c_str());
     std::fprintf(f, "window_scale=%d\n", s.window_scale);
@@ -187,7 +191,6 @@ bool save_settings(const Settings& s) {
     std::fprintf(f, "fill=%d\n", s.fill_screen ? 1 : 0);
     std::fprintf(f, "palette=%s\n", s.palette.c_str());
     std::fprintf(f, "shader=%s\n", s.shader.c_str());
-    std::fprintf(f, "show_launcher=%d\n", s.show_launcher ? 1 : 0);
     std::fprintf(f, "prototype=%d\n", s.prototype ? 1 : 0);
     std::fprintf(f, "# language: default (each game's own text), en (English) or ja (Japanese; needs the prototype's ROM)\n");
     std::fprintf(f, "language=%s\n", s.language.c_str());

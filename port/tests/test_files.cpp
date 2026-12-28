@@ -6,9 +6,12 @@
 #include "custom_sprites.h"
 #include "palette.h"
 #include "platform.h"
+#include "romfile.h"
 #include "settings.h"
+#include "support.h"
 
 namespace fs = std::filesystem;
+using namespace mptest;
 
 namespace {
 std::string u8(const fs::path& p) { auto s = p.u8string(); return std::string(s.begin(), s.end()); }
@@ -98,7 +101,6 @@ TEST_CASE("a missing settings file gives the defaults", "[files]") {
     CHECK(t.difficulty == 1);
     CHECK_FALSE(t.remix);
     CHECK_FALSE(t.trainer_infinite_life);
-    CHECK(t.show_launcher);
 }
 
 TEST_CASE("palettes are written and read back", "[files]") {
@@ -213,4 +215,63 @@ TEST_CASE("absolute paths and file names", "[files]") {
     CHECK(resolve_palette_path("C:\\Users\\x\\a.pal") == "C:\\Users\\x\\a.pal");
 #endif
     CHECK(resolve_palette_path("/home/x/a.pal") == "/home/x/a.pal");
+}
+
+// ---------------------------------------------------------------- romfile.h
+
+TEST_CASE("ROMs are found under any name, and only the right ones", "[files][rom]") {
+    REQUIRE_ROM(Game::US);
+    TempConfig tmp;
+    const std::string dir = u8(tmp.dir) + "/", wrong = dir + rom_info(Game::US).file;
+    std::string err;
+    CHECK(find_rom({dir, dir + "missing/"}, Game::US, err).empty());
+    CHECK_FALSE(err.empty());
+    if (FILE* f = mp_fopen(wrong, "wb")) { std::fputs("not a ROM", f); std::fclose(f); }   // the usual name, the wrong file
+    CHECK(find_rom({dir}, Game::US, err).empty());
+    CHECK(err.find("isn't an NES ROM") != std::string::npos);
+    const std::string mine = u8(tmp.dir / "my copy.bin");
+    fs::copy_file(fs::path(rom_path(Game::US)), tmp.dir / "my copy.bin");
+    CHECK(mp_file_name(find_rom({dir}, Game::US, err)) == mp_file_name(mine));
+    CHECK(find_rom({dir}, Game::Proto, err).empty());
+}
+
+TEST_CASE("a chosen ROM is copied to the settings folder and found there", "[files][rom]") {
+    REQUIRE_ROM(Game::US);
+    TempConfig tmp;
+    std::string err;
+    CHECK(import_rom(rom_path(Game::US), Game::Proto, err).empty());   // the wrong game
+    CHECK_FALSE(err.empty());
+    const std::string path = import_rom(rom_path(Game::US), Game::US, err);
+    CHECK(path == mp_config_dir() + "roms/" + rom_info(Game::US).file);
+    CHECK(check_rom(path, Game::US, err));
+    CHECK(find_rom({mp_config_dir() + "roms/"}, Game::US, err) == path);
+}
+
+// ---------------------------------------------------------------- moving the data folder
+
+TEST_CASE("the data folder of version 1.0.0 is moved once, and never over a newer one", "[files]") {
+    TempConfig tmp;
+    const std::string from = u8(tmp.dir) + "/old/monsterparty/", to = u8(tmp.dir) + "/share/monsterparty/";
+    CHECK_FALSE(mp_migrate_config(from, to));   // nothing to move
+    fs::create_directories(tmp.dir / "old" / "monsterparty" / "palettes");
+    if (FILE* f = mp_fopen(from + "settings.ini", "w")) { std::fputs("mode=windowed\n", f); std::fclose(f); }
+    REQUIRE(mp_migrate_config(from, to));
+    CHECK(fs::exists(tmp.dir / "share" / "monsterparty" / "settings.ini"));
+    CHECK(fs::exists(tmp.dir / "share" / "monsterparty" / "palettes"));
+    CHECK_FALSE(fs::exists(tmp.dir / "old" / "monsterparty"));
+    fs::create_directories(tmp.dir / "old" / "monsterparty");
+    CHECK_FALSE(mp_migrate_config(from, to));
+    CHECK(fs::exists(tmp.dir / "share" / "monsterparty" / "settings.ini"));
+}
+
+TEST_CASE("the game starts in fullscreen unless the settings say otherwise", "[files]") {
+    TempConfig tmp;
+    Settings s;
+    load_settings(s);
+    CHECK(s.mode == DisplayMode::Fullscreen);
+    s.mode = DisplayMode::Windowed;
+    REQUIRE(save_settings(s));
+    Settings t;
+    load_settings(t);
+    CHECK(t.mode == DisplayMode::Windowed);
 }

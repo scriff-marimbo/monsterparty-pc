@@ -3,8 +3,8 @@
 1 24 "@MP_MANIFEST@"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -16,8 +16,8 @@ BEGIN
       VALUE "InternalName", "monsterparty"
       VALUE "OriginalFilename", "monsterparty.exe"
       VALUE "ProductName", "Monster Party: Let's Go Again"
-      VALUE "FileVersion", "1.0.0.0"
-      VALUE "ProductVersion", "1.0.0.0"
+      VALUE "FileVersion", "@PROJECT_VERSION@.0"
+      VALUE "ProductVersion", "@PROJECT_VERSION@.0"
     END
   END
   BLOCK "VarFileInfo"

@@ -26,7 +26,7 @@ struct PaletteFile {
     bool user;             // from the player's own folder
 };
 
-std::string user_palette_dir();      // palettes/ in mp_config_dir(): ~/.config/monsterparty/palettes/ (ends in a separator)
+std::string user_palette_dir();      // palettes/ in mp_config_dir(): ~/.local/share/monsterparty/palettes/ (ends in a separator)
 std::string bundled_palette_dir();   // "palettes/" next to the executable, else the source folder's; "" if none
 std::vector<PaletteFile> list_palettes();               // bundled ones, then the player's, each sorted by name
 std::string resolve_palette_path(const std::string& setting);   // a bare file name is a bundled palette

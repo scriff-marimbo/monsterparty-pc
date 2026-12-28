@@ -21,7 +21,7 @@ std::string key_display_name(int scancode);  // "Z", "Right Shift", "-" for none
 std::string pad_display_name(int code);      // "A (bottom)", "D-pad up", "-" for none
 
 struct Settings {
-    DisplayMode mode = DisplayMode::Windowed;
+    DisplayMode mode = DisplayMode::Fullscreen;
     std::string display;          // monitor name; empty or not found = the primary monitor
     int window_scale = 3;         // windowed: starting window size in NES pixels x this
     int fullscreen_scale = 0;     // fullscreen: 0 = largest whole number that fits
@@ -59,7 +59,6 @@ struct Settings {
     bool trainer_always_bert = false;
     bool trainer_mark_doors = false;  // Mark Round 6 Doors
     bool leaderboards = true;     // log finished games (no cheats) and offer the result screen after the credits; see leaderboard.h
-    bool show_launcher = true;
 };
 
 // Widescreen adds this many NES pixels on each side, so the picture comes out about 16:9:
@@ -75,7 +74,7 @@ inline int picture_w(int scale, bool aspect_8_7, bool wide) {
 }
 inline int picture_h(int scale) { return 240 * scale; }
 
-std::string settings_path();      // settings.ini in mp_config_dir() (~/.config/monsterparty/, %APPDATA%\\NESdsm\\monsterparty\\)
+std::string settings_path();      // settings.ini in mp_config_dir() (~/.local/share/monsterparty/, %APPDATA%\\monsterparty\\)
 std::string leaderboards_path();  // leaderboards.ini in the same folder
 void load_settings(Settings& s);  // missing file or bad lines keep the defaults
 bool save_settings(const Settings& s);
